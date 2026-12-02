@@ -16,8 +16,11 @@ import java.io.ByteArrayOutputStream;
 import org.json.*;
 public class MainActivity extends Activity {
  private WebView web;
+ private android.speech.tts.TextToSpeech speech; private boolean speechReady=false;
+ private android.location.LocationManager gps; private boolean tracking=false; private android.location.Location lastFix; private double distance=0; private JSONArray route=new JSONArray(); private long started=0;
+ private final android.location.LocationListener listener=new android.location.LocationListener(){public void onLocationChanged(android.location.Location l){if(!tracking||!l.hasAccuracy()||l.getAccuracy()>40)return;if(lastFix!=null){float step=lastFix.distanceTo(l);if(step<3)return;if(step>200){lastFix=l;return;}distance+=step;}lastFix=l;JSONArray p=new JSONArray();p.put(l.getLatitude());p.put(l.getLongitude());if(route.length()<20000)route.put(p);} public void onProviderEnabled(String p){} public void onProviderDisabled(String p){} public void onStatusChanged(String p,int s,Bundle b){}};
  @Override public void onCreate(Bundle state) {
- super.onCreate(state);
+ super.onCreate(state); speech=new android.speech.tts.TextToSpeech(this,status->{if(status==android.speech.tts.TextToSpeech.SUCCESS){speechReady=true;speech.setLanguage(Locale.UK);}}); gps=(android.location.LocationManager)getSystemService(LOCATION_SERVICE);
  FrameLayout root=new FrameLayout(this);
  root.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(i.getSystemWindowInsetLeft(),i.getSystemWindowInsetTop(),i.getSystemWindowInsetRight(),i.getSystemWindowInsetBottom());return i;});
  web=new WebView(this);
@@ -33,7 +36,16 @@ public class MainActivity extends Activity {
  root.addView(web,new FrameLayout.LayoutParams(-1,-1));setContentView(root);web.loadUrl("file:///android_asset/index.html");
  }
  private void launch(Intent i){try{startActivity(i);}catch(Exception e){Toast.makeText(this,"No supported app available",Toast.LENGTH_SHORT).show();}}
+ private void startRun(){if(tracking)return;if(checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{android.Manifest.permission.ACCESS_FINE_LOCATION,android.Manifest.permission.ACCESS_COARSE_LOCATION},104);return;}try{if(!gps.isProviderEnabled(android.location.LocationManager.GPS_PROVIDER)){Toast.makeText(this,"Enable GPS in phone settings",Toast.LENGTH_LONG).show();return;}distance=0;route=new JSONArray();lastFix=null;started=System.currentTimeMillis();gps.requestLocationUpdates(android.location.LocationManager.GPS_PROVIDER,2000,3,listener);tracking=true;getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);}catch(Exception e){tracking=false;Toast.makeText(this,"GPS unavailable",Toast.LENGTH_SHORT).show();}}
+ private void stopRun(){tracking=false;try{gps.removeUpdates(listener);}catch(Exception ignored){}getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);}
+ @Override protected void onStop(){super.onStop();if(tracking)stopRun();}
+ @Override protected void onDestroy(){stopRun();if(speech!=null)speech.shutdown();super.onDestroy();}
  private class Bridge {
+ @JavascriptInterface public void speak(String t){runOnUiThread(()->{if(speechReady&&t!=null)speech.speak(t,android.speech.tts.TextToSpeech.QUEUE_FLUSH,null,"friday");});}
+ @JavascriptInterface public void runStart(){runOnUiThread(()->startRun());}
+ @JavascriptInterface public void runStop(){runOnUiThread(()->stopRun());}
+ @JavascriptInterface public String runData(){try{JSONObject o=new JSONObject();o.put("active",tracking);o.put("meters",distance);o.put("seconds",started==0?0:Math.max(0,(System.currentTimeMillis()-started)/1000));o.put("route",route);return o.toString();}catch(Exception e){return "{}";}}
+
  @JavascriptInterface public void openLink(String link){runOnUiThread(()->{Uri u=Uri.parse(link);if("https".equalsIgnoreCase(u.getScheme())&&u.getHost()!=null)launch(new Intent(Intent.ACTION_VIEW,u));});}
  @JavascriptInterface public void requestCalendar(){runOnUiThread(()->{if(checkSelfPermission(android.Manifest.permission.READ_CALENDAR)!=PackageManager.PERMISSION_GRANTED)requestPermissions(new String[]{android.Manifest.permission.READ_CALENDAR},103);else web.evaluateJavascript("window.calendarPermissionResult()",null);});}
  @JavascriptInterface public String calendarDay(String date){
@@ -69,6 +81,6 @@ public class MainActivity extends Activity {
  @JavascriptInterface public void takePhoto(){runOnUiThread(()->{try{startActivityForResult(new Intent(MediaStore.ACTION_IMAGE_CAPTURE),101);}catch(Exception e){Toast.makeText(MainActivity.this,"Camera unavailable",Toast.LENGTH_SHORT).show();}});}
  @JavascriptInterface public void calendar(String title,String date,String time){runOnUiThread(()->{try{java.text.SimpleDateFormat fmt=new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm",Locale.US);fmt.setLenient(false);Date d=fmt.parse(date+" "+time);long start=d.getTime();Calendar c=Calendar.getInstance();c.setTime(d);c.add(Calendar.MINUTE,30);Intent i=new Intent(Intent.ACTION_INSERT,CalendarContract.Events.CONTENT_URI);i.putExtra(CalendarContract.Events.TITLE,title);i.putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME,start);i.putExtra(CalendarContract.EXTRA_EVENT_END_TIME,c.getTimeInMillis());i.putExtra(CalendarContract.EXTRA_EVENT_ALL_DAY,false);launch(i);}catch(Exception e){Toast.makeText(MainActivity.this,"Invalid date",Toast.LENGTH_SHORT).show();}});}
  }
- @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] results){super.onRequestPermissionsResult(request,permissions,results);if(request==103)web.evaluateJavascript("window.calendarPermissionResult()",null);}
+ @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] results){super.onRequestPermissionsResult(request,permissions,results);if(request==104&&results.length>0&&results[0]==PackageManager.PERMISSION_GRANTED)startRun();if(request==103)web.evaluateJavascript("window.calendarPermissionResult()",null);}
  @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==102&&result==RESULT_OK&&data!=null){ArrayList<String> words=data.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS);if(words!=null&&!words.isEmpty())web.evaluateJavascript("window.receiveVoice("+JSONObject.quote(words.get(0))+")",null);return;}if(request==101&&result==RESULT_OK&&data!=null&&data.getExtras()!=null){Object obj=data.getExtras().get("data");if(obj instanceof Bitmap){ByteArrayOutputStream b=new ByteArrayOutputStream();((Bitmap)obj).compress(Bitmap.CompressFormat.JPEG,75,b);String uri="data:image/jpeg;base64,"+Base64.encodeToString(b.toByteArray(),Base64.NO_WRAP);web.evaluateJavascript("window.receivePhoto("+JSONObject.quote(uri)+")",null);}}}
 }
