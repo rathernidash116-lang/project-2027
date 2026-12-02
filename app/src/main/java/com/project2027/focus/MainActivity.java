@@ -1,20 +1,61 @@
 package com.project2027.focus;
-import android.app.Activity;
+import android.app.*;
+import android.app.usage.*;
+import android.content.*;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.net.Uri;
 import android.os.Bundle;
+import android.provider.*;
+import android.util.Base64;
 import android.webkit.*;
 import android.widget.FrameLayout;
+import android.widget.Toast;
+import java.util.*;
+import java.io.ByteArrayOutputStream;
+import org.json.*;
 public class MainActivity extends Activity {
+ private WebView web;
  @Override public void onCreate(Bundle state) {
  super.onCreate(state);
- FrameLayout root = new FrameLayout(this);
+ FrameLayout root=new FrameLayout(this);
  root.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(i.getSystemWindowInsetLeft(),i.getSystemWindowInsetTop(),i.getSystemWindowInsetRight(),i.getSystemWindowInsetBottom());return i;});
- WebView web = new WebView(this);
+ web=new WebView(this);
  web.getSettings().setJavaScriptEnabled(true);
  web.getSettings().setDomStorageEnabled(true);
  web.getSettings().setAllowContentAccess(false);
  web.getSettings().setAllowFileAccess(false);
+ web.getSettings().setAllowFileAccessFromFileURLs(false);
+ web.getSettings().setAllowUniversalAccessFromFileURLs(false);
+ web.addJavascriptInterface(new Bridge(),"Native");
  web.setWebChromeClient(new WebChromeClient());
- web.setWebViewClient(new WebViewClient(){@Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){return true;}});
+ web.setWebViewClient(new WebViewClient(){@Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest req){return true;}});
  root.addView(web,new FrameLayout.LayoutParams(-1,-1));setContentView(root);web.loadUrl("file:///android_asset/index.html");
  }
+ private void launch(Intent i){try{startActivity(i);}catch(Exception e){Toast.makeText(this,"No supported app available",Toast.LENGTH_SHORT).show();}}
+ private class Bridge {
+ @JavascriptInterface public void openLink(String link){runOnUiThread(()->{Uri u=Uri.parse(link);if("https".equalsIgnoreCase(u.getScheme())&&u.getHost()!=null)launch(new Intent(Intent.ACTION_VIEW,u));});}
+ @JavascriptInterface public void usageSettings(){runOnUiThread(()->launch(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)));}
+ @JavascriptInterface public String usage(){
+ JSONObject out=new JSONObject();try{
+ AppOpsManager ops=(AppOpsManager)getSystemService(APP_OPS_SERVICE);
+ boolean granted=ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS,android.os.Process.myUid(),getPackageName())==AppOpsManager.MODE_ALLOWED;
+ out.put("granted",granted);if(!granted)return out.toString();
+ Calendar c=Calendar.getInstance();c.set(Calendar.HOUR_OF_DAY,0);c.set(Calendar.MINUTE,0);c.set(Calendar.SECOND,0);c.set(Calendar.MILLISECOND,0);
+ long start=c.getTimeInMillis(),end=System.currentTimeMillis();
+ UsageStatsManager m=(UsageStatsManager)getSystemService(USAGE_STATS_SERVICE);
+ UsageEvents events=m.queryEvents(start,end);UsageEvents.Event e=new UsageEvents.Event();
+ Map<String,Long> active=new HashMap<>(),totals=new HashMap<>();Set<String> seen=new HashSet<>();
+ while(events.hasNextEvent()){events.getNextEvent(e);String p=e.getPackageName();long time=e.getTimeStamp();int type=e.getEventType();
+ if(type==1){active.putIfAbsent(p,time);seen.add(p);}else if(type==2){Long a=active.remove(p);if(a==null&&!seen.contains(p))a=start;seen.add(p);if(a!=null)totals.merge(p,Math.max(0,time-a),Long::sum);}}
+ for(Map.Entry<String,Long> a:active.entrySet())totals.merge(a.getKey(),Math.max(0,end-a.getValue()),Long::sum);
+ List<Map.Entry<String,Long>> rows=new ArrayList<>(totals.entrySet());rows.sort((a,b)->Long.compare(b.getValue(),a.getValue()));JSONArray arr=new JSONArray();long total=0;
+ for(Map.Entry<String,Long> a:rows){long mins=a.getValue()/60000;if(mins==0)continue;String name=a.getKey();try{name=getPackageManager().getApplicationLabel(getPackageManager().getApplicationInfo(name,0)).toString();}catch(Exception ignored){}
+ JSONObject j=new JSONObject();j.put("name",name);j.put("minutes",mins);arr.put(j);total+=mins;}
+ out.put("total",total);out.put("apps",arr);
+ }catch(Exception e){return "{\"granted\":false}";}return out.toString();}
+ @JavascriptInterface public void takePhoto(){runOnUiThread(()->{try{startActivityForResult(new Intent(MediaStore.ACTION_IMAGE_CAPTURE),101);}catch(Exception e){Toast.makeText(MainActivity.this,"Camera unavailable",Toast.LENGTH_SHORT).show();}});}
+ @JavascriptInterface public void calendar(String title,String date){runOnUiThread(()->{try{java.text.SimpleDateFormat fmt=new java.text.SimpleDateFormat("yyyy-MM-dd",Locale.US);fmt.setLenient(false);Date d=fmt.parse(date);long start=d.getTime();Calendar c=Calendar.getInstance();c.setTime(d);c.add(Calendar.DAY_OF_MONTH,1);Intent i=new Intent(Intent.ACTION_INSERT,CalendarContract.Events.CONTENT_URI);i.putExtra(CalendarContract.Events.TITLE,title);i.putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME,start);i.putExtra(CalendarContract.EXTRA_EVENT_END_TIME,c.getTimeInMillis());i.putExtra(CalendarContract.EXTRA_EVENT_ALL_DAY,true);launch(i);}catch(Exception e){Toast.makeText(MainActivity.this,"Invalid date",Toast.LENGTH_SHORT).show();}});}
+ }
+ @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==101&&result==RESULT_OK&&data!=null&&data.getExtras()!=null){Object obj=data.getExtras().get("data");if(obj instanceof Bitmap){ByteArrayOutputStream b=new ByteArrayOutputStream();((Bitmap)obj).compress(Bitmap.CompressFormat.JPEG,75,b);String uri="data:image/jpeg;base64,"+Base64.encodeToString(b.toByteArray(),Base64.NO_WRAP);web.evaluateJavascript("window.receivePhoto("+JSONObject.quote(uri)+")",null);}}}
 }
